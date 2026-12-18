@@ -16,7 +16,36 @@ export class LlmServiceError extends Error {
   }
 }
 
-const MAX_RESPONSE_BYTES = 256 * 1024;
+const MAX_RESPONSE_BYTES = 512 * 1024;
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/** Extracts text output from OpenAI Responses API payload (same seam as ainet). */
+export function extractResponsesOutputText(payload: unknown): string | undefined {
+  const root = asRecord(payload);
+  if (typeof root?.output_text === 'string' && root.output_text.trim().length > 0) {
+    return root.output_text.trim();
+  }
+  const output = root?.output;
+  if (!Array.isArray(output)) return undefined;
+  const parts: string[] = [];
+  for (const item of output as unknown[]) {
+    const content = asRecord(item)?.content;
+    if (!Array.isArray(content)) continue;
+    for (const entry of content as unknown[]) {
+      const part = asRecord(entry);
+      if (part?.type === 'output_text' && typeof part.text === 'string') {
+        parts.push(part.text);
+      }
+    }
+  }
+  const joined = parts.join('').trim();
+  return joined.length > 0 ? joined : undefined;
+}
 
 export class LlmClient {
   constructor(
@@ -47,7 +76,62 @@ export class LlmClient {
       throw new LlmServiceError('Внешний LLM-ключ не настроен.', 'network', false);
     }
 
-    const endpoint = `${this.config.LLM_BASE_URL.replace(/\/+$/u, '')}/chat/completions`;
+    if (this.config.LLM_PROTOCOL === 'responses') {
+      return this.completeViaResponsesApi(messages);
+    }
+    return this.completeViaChatCompletions(messages, temperature);
+  }
+
+  private async completeViaResponsesApi(messages: LlmMessage[]): Promise<string> {
+    const base = this.config.LLM_BASE_URL.replace(/\/+$/u, '');
+    const endpoint = `${base}/responses`;
+    const systemParts = messages.filter((m) => m.role === 'system').map((m) => m.content);
+    const instructions = systemParts.join('\n\n');
+    const input = messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+
+    const body: Record<string, unknown> = {
+      model: this.config.LLM_MODEL,
+      instructions,
+      input,
+      store: false,
+      max_output_tokens: 1_200,
+    };
+    if (this.config.LLM_REASONING_EFFORT !== 'none') {
+      body.reasoning = { effort: this.config.LLM_REASONING_EFFORT };
+    }
+
+    return this.executeRequest(endpoint, body, (json) => extractResponsesOutputText(json));
+  }
+
+  private async completeViaChatCompletions(
+    messages: LlmMessage[],
+    temperature: number,
+  ): Promise<string> {
+    const base = this.config.LLM_BASE_URL.replace(/\/+$/u, '');
+    const endpoint = `${base}/chat/completions`;
+    const body = {
+      model: this.config.LLM_MODEL,
+      messages,
+      temperature,
+      max_tokens: 900,
+    };
+
+    return this.executeRequest(endpoint, body, (json) => {
+      const parsed = json as { choices?: Array<{ message?: { content?: string } }> };
+      return parsed.choices?.[0]?.message?.content?.trim();
+    });
+  }
+
+  private async executeRequest(
+    endpoint: string,
+    body: unknown,
+    extractText: (json: unknown) => string | undefined,
+  ): Promise<string> {
     let lastError: LlmServiceError | null = null;
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -58,12 +142,7 @@ export class LlmClient {
             authorization: `Bearer ${this.config.LLM_API_KEY.trim()}`,
             'content-type': 'application/json',
           },
-          body: JSON.stringify({
-            model: this.config.LLM_MODEL,
-            messages,
-            temperature,
-            max_tokens: 700,
-          }),
+          body: JSON.stringify(body),
           signal: AbortSignal.timeout(this.config.LLM_TIMEOUT_MS),
         });
 
@@ -80,10 +159,8 @@ export class LlmClient {
           throw new LlmServiceError('Ответ LLM превысил допустимый размер.', 'invalid_response', false);
         }
 
-        const json = JSON.parse(textBody) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const content = json.choices?.[0]?.message?.content?.trim();
+        const json: unknown = JSON.parse(textBody);
+        const content = extractText(json);
         if (!content) {
           throw new LlmServiceError('LLM вернула пустой ответ.', 'invalid_response', true);
         }
