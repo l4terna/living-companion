@@ -20,6 +20,7 @@ import { createInitialStorylines } from '../domain/storyline-engine.js';
 
 export class CompanionStore {
   private readonly db: DatabaseSync;
+  private inTransaction = false;
 
   constructor(databasePath: string) {
     if (databasePath !== ':memory:') {
@@ -27,6 +28,7 @@ export class CompanionStore {
     }
     this.db = new DatabaseSync(databasePath);
     this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.migrate();
     this.seedIfEmpty();
@@ -34,6 +36,32 @@ export class CompanionStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /**
+   * Runs a synchronous callback inside an atomic SQLite transaction (`BEGIN IMMEDIATE`).
+   * Safe for nested calls within the same store instance.
+   */
+  transaction<T>(fn: () => T): T {
+    if (this.inTransaction) {
+      return fn();
+    }
+    this.inTransaction = true;
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT;');
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback errors if connection is already closed
+      }
+      throw err;
+    } finally {
+      this.inTransaction = false;
+    }
   }
 
   private migrate(): void {
@@ -48,6 +76,7 @@ export class CompanionStore {
         id TEXT PRIMARY KEY,
         role TEXT NOT NULL,
         content TEXT NOT NULL,
+        reply_to_message_id TEXT,
         attached_news_json TEXT NOT NULL,
         epistemic_tag TEXT NOT NULL,
         provenance_json TEXT,
@@ -135,73 +164,98 @@ export class CompanionStore {
         created_at TEXT NOT NULL
       );
     `);
+
+    // Additive migration for databases created before reply_to_message_id existed
+    const cols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'reply_to_message_id')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN reply_to_message_id TEXT;');
+    }
+
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_reply_to
+        ON messages(reply_to_message_id) WHERE reply_to_message_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_story_beats_storyline
+        ON story_beats(storyline_id, stage_index);
+      CREATE INDEX IF NOT EXISTS idx_news_published
+        ON news_items(published_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_memories_active
+        ON memories(superseded_by_id, importance DESC);
+    `);
   }
 
   private seedIfEmpty(): void {
     const existingDay = this.getMeta<number>('day_number');
     if (existingDay !== null) return;
 
-    const nowIso = new Date().toISOString();
-    this.setMeta('day_number', 1, nowIso);
+    this.transaction(() => {
+      if (this.getMeta<number>('day_number') !== null) return;
 
-    const initialMood = buildMoodState(24, 62, nowIso);
-    this.setMeta('mood_state', initialMood, nowIso);
-    this.insertMoodEvent({
-      id: 'mood-init-1',
-      causeType: 'system_init',
-      causeTitle: 'Утро в мастерской на Петроградке',
-      causeDetail: 'Заварил свежий фильтр-кофе, поставил сторону джазовой пластинки — спокойный, тёплый настрой.',
-      previousLabel: 'calm',
-      nextLabel: initialMood.label,
-      valenceDelta: 24,
-      energyDelta: 12,
-      valenceAfter: initialMood.valence,
-      energyAfter: initialMood.energy,
-      createdAt: nowIso,
-    });
+      const nowIso = new Date().toISOString();
+      this.setMeta('day_number', 1, nowIso);
+      this.setMeta('last_activity_at', nowIso, nowIso);
 
-    const initialAdaptation = createDefaultAdaptationState(nowIso);
-    this.setMeta('adaptation_params', initialAdaptation.parameters, nowIso);
-    this.setMeta('adaptation_topics', initialAdaptation.topicWeights, nowIso);
+      const initialMood = buildMoodState(24, 62, nowIso);
+      this.setMeta('mood_state', initialMood, nowIso);
+      this.insertMoodEvent({
+        id: 'mood-init-1',
+        causeType: 'system_init',
+        causeTitle: 'Утро в мастерской на Петроградке',
+        causeDetail:
+          'Заварил свежий фильтр-кофе, поставил сторону джазовой пластинки — спокойный, тёплый настрой.',
+        previousLabel: 'calm',
+        nextLabel: initialMood.label,
+        valenceDelta: 24,
+        energyDelta: 12,
+        valenceAfter: initialMood.valence,
+        energyAfter: initialMood.energy,
+        createdAt: nowIso,
+      });
 
-    for (const mem of createInitialMemories(nowIso)) {
-      this.insertMemory(mem);
-    }
+      const initialAdaptation = createDefaultAdaptationState(nowIso);
+      this.setMeta('adaptation_params', initialAdaptation.parameters, nowIso);
+      this.setMeta('adaptation_topics', initialAdaptation.topicWeights, nowIso);
 
-    for (const line of createInitialStorylines(nowIso)) {
-      this.upsertStoryline(line);
-      for (const beat of line.beats) {
-        this.insertStoryBeat(beat);
+      for (const mem of createInitialMemories(nowIso)) {
+        this.insertMemory(mem);
       }
-    }
 
-    // Opening message from Ilya so the conversation feels alive immediately
-    this.insertMessage({
-      id: 'msg-welcome-ilya',
-      role: 'assistant',
-      content:
-        'Привет! Я Илья, сижу у себя в мастерской на Петроградке — только что допил утренний фильтр и разбираюсь с одним старым японским проигрывателем Micro Seiki 77-го года.\n\nЕсли хочешь, расскажи немного о себе или о том, чем живёшь сейчас. А можем обсудить сегодняшние новости Петербурга или мои споры с друзьями — как тебе ближе.',
-      createdAt: nowIso,
-      attachedNews: [],
-      epistemicTag: 'fictional_life',
-      provenance: {
-        engine: 'local_companion',
-        modelLabel: 'Стартовая реплика персонажа',
-        moodAtReply: initialMood.label,
-        moodEffectSummary: `${initialMood.labelRu}: ${initialMood.influenceOnReplies}`,
-        appliedTraits: [
-          'Спокойная самоирония и тёплый, но не приторный тон',
-          'Любовь к тактильным вещам, деталям и медленным ремёслам',
-        ],
-        usedMemoryIds: ['mem-seed-1'],
-        usedMemorySummaries: ['Мастерская Ильи находится на Петроградской стороне, на углу Большого проспекта и Бармалеевой.'],
-        referencedStoryBeatTitle: 'В мастерскую принесли уставший Micro Seiki 1977 года',
-        referencedNewsIds: [],
-        adaptationSnapshot: initialAdaptation.parameters,
+      for (const line of createInitialStorylines(nowIso)) {
+        this.upsertStoryline(line);
+        for (const beat of line.beats) {
+          this.insertStoryBeat(beat);
+        }
+      }
+
+      this.insertMessage({
+        id: 'msg-welcome-ilya',
+        role: 'assistant',
+        content:
+          'Привет! Я Илья, сижу у себя в мастерской на Петроградке — только что допил утренний фильтр и разбираюсь с одним старым японским проигрывателем Micro Seiki 77-го года.\n\nЕсли хочешь, расскажи немного о себе или о том, чем живёшь сейчас. А можем обсудить сегодняшние новости Петербурга или мои споры с друзьями — как тебе ближе.',
+        createdAt: nowIso,
+        replyToMessageId: null,
+        attachedNews: [],
         epistemicTag: 'fictional_life',
-        newMemoriesCount: 0,
-      },
-      feedbackGiven: [],
+        provenance: {
+          engine: 'local_companion',
+          modelLabel: 'Стартовая реплика персонажа',
+          moodAtReply: initialMood.label,
+          moodEffectSummary: `${initialMood.labelRu}: ${initialMood.influenceOnReplies}`,
+          appliedTraits: [
+            'Спокойная самоирония и тёплый, но не приторный тон',
+            'Любовь к тактильным вещам, деталям и медленным ремёслам',
+          ],
+          usedMemoryIds: ['mem-seed-1'],
+          usedMemorySummaries: [
+            'Мастерская Ильи находится на Петроградской стороне, на углу Большого проспекта и Бармалеевой.',
+          ],
+          referencedStoryBeatTitle: 'В мастерскую принесли уставший Micro Seiki 1977 года',
+          referencedNewsIds: [],
+          adaptationSnapshot: initialAdaptation.parameters,
+          epistemicTag: 'fictional_life',
+          newMemoriesCount: 0,
+        },
+        feedbackGiven: [],
+      });
     });
   }
 
@@ -228,6 +282,14 @@ export class CompanionStore {
 
   setDayNumber(day: number, nowIso: string): void {
     this.setMeta('day_number', day, nowIso);
+  }
+
+  getLastActivityAt(): string | null {
+    return this.getMeta<string>('last_activity_at');
+  }
+
+  setLastActivityAt(nowIso: string): void {
+    this.setMeta('last_activity_at', nowIso, nowIso);
   }
 
   getMood(): MoodState {
@@ -280,50 +342,60 @@ export class CompanionStore {
     }));
   }
 
-  listMessages(): ChatMessage[] {
-    const rows = this.db
-      .prepare('SELECT * FROM messages ORDER BY rowid ASC')
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
+  private mapMessageRow(r: Record<string, unknown>): ChatMessage {
+    return {
       id: String(r.id),
       role: r.role as ChatMessage['role'],
       content: String(r.content),
+      replyToMessageId: r.reply_to_message_id ? String(r.reply_to_message_id) : null,
       attachedNews: JSON.parse(String(r.attached_news_json)) as NewsItem[],
       epistemicTag: r.epistemic_tag as ChatMessage['epistemicTag'],
       provenance: r.provenance_json ? JSON.parse(String(r.provenance_json)) : null,
       feedbackGiven: JSON.parse(String(r.feedback_json)) as FeedbackSignal[],
       createdAt: String(r.created_at),
-    }));
+    };
+  }
+
+  listMessages(): ChatMessage[] {
+    const rows = this.db
+      .prepare('SELECT * FROM messages ORDER BY rowid ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMessageRow(r));
+  }
+
+  listRecentMessages(limit = 14): ChatMessage[] {
+    const rows = this.db
+      .prepare('SELECT * FROM messages ORDER BY rowid DESC LIMIT ?')
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.reverse().map((r) => this.mapMessageRow(r));
   }
 
   getMessageById(id: string): ChatMessage | null {
     const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as
       | Record<string, unknown>
       | undefined;
-    if (!row) return null;
-    return {
-      id: String(row.id),
-      role: row.role as ChatMessage['role'],
-      content: String(row.content),
-      attachedNews: JSON.parse(String(row.attached_news_json)) as NewsItem[],
-      epistemicTag: row.epistemic_tag as ChatMessage['epistemicTag'],
-      provenance: row.provenance_json ? JSON.parse(String(row.provenance_json)) : null,
-      feedbackGiven: JSON.parse(String(row.feedback_json)) as FeedbackSignal[],
-      createdAt: String(row.created_at),
-    };
+    return row ? this.mapMessageRow(row) : null;
+  }
+
+  findReplyByUserMessageId(userMessageId: string): ChatMessage | null {
+    const row = this.db
+      .prepare('SELECT * FROM messages WHERE reply_to_message_id = ? LIMIT 1')
+      .get(userMessageId) as Record<string, unknown> | undefined;
+    return row ? this.mapMessageRow(row) : null;
   }
 
   insertMessage(msg: ChatMessage): void {
     this.db
       .prepare(
         `INSERT INTO messages (
-          id, role, content, attached_news_json, epistemic_tag, provenance_json, feedback_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, role, content, reply_to_message_id, attached_news_json, epistemic_tag, provenance_json, feedback_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         msg.id,
         msg.role,
         msg.content,
+        msg.replyToMessageId ?? null,
         JSON.stringify(msg.attachedNews),
         msg.epistemicTag,
         msg.provenance ? JSON.stringify(msg.provenance) : null,
@@ -332,14 +404,14 @@ export class CompanionStore {
       );
   }
 
-  appendMessageFeedback(messageId: string, signal: FeedbackSignal): void {
+  appendMessageFeedback(messageId: string, signal: FeedbackSignal): boolean {
     const msg = this.getMessageById(messageId);
-    if (!msg) return;
-    if (msg.feedbackGiven.includes(signal)) return;
+    if (!msg || msg.feedbackGiven.includes(signal)) return false;
     const updated = [...msg.feedbackGiven, signal];
     this.db
       .prepare('UPDATE messages SET feedback_json = ? WHERE id = ?')
       .run(JSON.stringify(updated), messageId);
+    return true;
   }
 
   listMemories(): MemoryItem[] {
@@ -386,7 +458,12 @@ export class CompanionStore {
       );
   }
 
-  markMemorySuperseded(oldId: string, supersededById: string, explanation: string, nowIso: string): void {
+  markMemorySuperseded(
+    oldId: string,
+    supersededById: string,
+    explanation: string,
+    nowIso: string,
+  ): void {
     this.db
       .prepare(
         'UPDATE memories SET superseded_by_id = ?, explanation = ?, updated_at = ? WHERE id = ?',
@@ -494,47 +571,54 @@ export class CompanionStore {
     const rows = this.db
       .prepare('SELECT * FROM news_items ORDER BY published_at DESC')
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      title: String(r.title),
-      summary: String(r.summary),
-      sourceName: String(r.source_name),
-      url: String(r.url),
-      scope: r.scope as NewsItem['scope'],
-      publishedAt: String(r.published_at),
-      fetchedAt: String(r.fetched_at),
-      origin: r.origin as NewsItem['origin'],
-      verified: true,
-    }));
+    return rows.map((r) => {
+      const origin = r.origin as NewsItem['origin'];
+      return {
+        id: String(r.id),
+        title: String(r.title),
+        summary: String(r.summary),
+        sourceName: String(r.source_name),
+        url: String(r.url),
+        scope: r.scope as NewsItem['scope'],
+        publishedAt: String(r.published_at),
+        fetchedAt: String(r.fetched_at),
+        origin,
+        verified: origin !== 'sample_fallback',
+      };
+    });
   }
 
   replaceNews(items: NewsItem[]): void {
-    this.db.exec('DELETE FROM news_items;');
-    const stmt = this.db.prepare(
-      `INSERT INTO news_items (
-        id, title, summary, source_name, url, scope, published_at, fetched_at, origin
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const item of items) {
-      stmt.run(
-        item.id,
-        item.title,
-        item.summary,
-        item.sourceName,
-        item.url,
-        item.scope,
-        item.publishedAt,
-        item.fetchedAt,
-        item.origin,
+    this.transaction(() => {
+      this.db.exec('DELETE FROM news_items;');
+      const stmt = this.db.prepare(
+        `INSERT INTO news_items (
+          id, title, summary, source_name, url, scope, published_at, fetched_at, origin
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-    }
+      for (const item of items) {
+        stmt.run(
+          item.id,
+          item.title,
+          item.summary,
+          item.sourceName,
+          item.url,
+          item.scope,
+          item.publishedAt,
+          item.fetchedAt,
+          item.origin,
+        );
+      }
+    });
   }
 
   getAdaptationState(): AdaptationState {
     const nowIso = new Date().toISOString();
     const fallback = createDefaultAdaptationState(nowIso);
-    const params = this.getMeta<AdaptationState['parameters']>('adaptation_params') ?? fallback.parameters;
-    const topics = this.getMeta<AdaptationState['topicWeights']>('adaptation_topics') ?? fallback.topicWeights;
+    const params =
+      this.getMeta<AdaptationState['parameters']>('adaptation_params') ?? fallback.parameters;
+    const topics =
+      this.getMeta<AdaptationState['topicWeights']>('adaptation_topics') ?? fallback.topicWeights;
     const recentEvents = this.listAdaptationEvents(30);
     return {
       parameters: params,
@@ -546,25 +630,27 @@ export class CompanionStore {
   }
 
   saveAdaptationState(state: AdaptationState, newEvents: AdaptationEvent[]): void {
-    this.setMeta('adaptation_params', state.parameters, state.updatedAt);
-    this.setMeta('adaptation_topics', state.topicWeights, state.updatedAt);
-    const stmt = this.db.prepare(
-      `INSERT INTO adaptation_events (
-        id, source, signal_summary, parameter, previous_value, next_value, clamped, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const ev of newEvents) {
-      stmt.run(
-        ev.id,
-        ev.source,
-        ev.signalSummary,
-        ev.parameter,
-        ev.previousValue,
-        ev.nextValue,
-        ev.clamped ? 1 : 0,
-        ev.createdAt,
+    this.transaction(() => {
+      this.setMeta('adaptation_params', state.parameters, state.updatedAt);
+      this.setMeta('adaptation_topics', state.topicWeights, state.updatedAt);
+      const stmt = this.db.prepare(
+        `INSERT INTO adaptation_events (
+          id, source, signal_summary, parameter, previous_value, next_value, clamped, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-    }
+      for (const ev of newEvents) {
+        stmt.run(
+          ev.id,
+          ev.source,
+          ev.signalSummary,
+          ev.parameter,
+          ev.previousValue,
+          ev.nextValue,
+          ev.clamped ? 1 : 0,
+          ev.createdAt,
+        );
+      }
+    });
   }
 
   listAdaptationEvents(limit = 30): AdaptationEvent[] {

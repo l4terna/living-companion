@@ -58,7 +58,6 @@ export const api = {
   sendMessage(body: {
     content: string;
     newsId?: string;
-    simulateFailure?: boolean;
   }): Promise<{
     userMessage: ChatMessage;
     assistantMessage: ChatMessage;
@@ -73,7 +72,6 @@ export const api = {
   retryMessage(body: {
     userMessageId: string;
     newsId?: string;
-    simulateFailure?: boolean;
   }): Promise<{
     userMessage: ChatMessage;
     assistantMessage: ChatMessage;
@@ -96,7 +94,10 @@ export const api = {
     });
   },
 
-  submitFeedback(messageId: string, signal: FeedbackSignal): Promise<{ snapshot: CompanionStateSnapshot }> {
+  submitFeedback(
+    messageId: string,
+    signal: FeedbackSignal,
+  ): Promise<{ snapshot: CompanionStateSnapshot }> {
     return requestJson('/api/feedback', {
       method: 'POST',
       body: JSON.stringify({ messageId, signal }),

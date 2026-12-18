@@ -1,16 +1,16 @@
-import type {
-  AdaptationState,
-  CharacterIdentity,
-  ChatMessage,
-  ContentEpistemicTag,
-  MemoryItem,
-  MoodState,
-  NewsItem,
-  ReplyProvenance,
-  StoryBeat,
-  Storyline,
+import {
+  TOPIC_LABELS_RU,
+  type AdaptationState,
+  type CharacterIdentity,
+  type ChatMessage,
+  type ContentEpistemicTag,
+  type MemoryItem,
+  type MoodState,
+  type NewsItem,
+  type ReplyProvenance,
+  type StoryBeat,
+  type Storyline,
 } from '@companion/contracts';
-import { TOPIC_LABELS_RU } from './adaptation-engine.js';
 
 export interface ComposedTurnContext {
   systemPrompt: string;
@@ -56,12 +56,15 @@ export function pickUnsharedStoryBeat(
 ): { beat: StoryBeat; storylineTitle: string } | null {
   const normalized = userText.toLowerCase();
   const explicitlyAsked =
-    /(как дела|что нового|расскажи о себе|как там|тимур|аня|лера|мастерск|проигрывател|веранд|киноклуб|истори)/u.test(
+    /(как дела|что нового|расскажи о себе|как там|тимур|ан[яюеией]|лер[ауеыой]|мастерск|проигрывател|веранд|киноклуб|истори)/u.test(
       normalized,
     );
 
-  // Respect personalStoriesWeight when user didn't explicitly ask
-  if (!explicitlyAsked && adaptation.parameters.personalStoriesWeight < 0.45 && adaptation.parameters.initiative < 0.5) {
+  if (
+    !explicitlyAsked &&
+    adaptation.parameters.personalStoriesWeight < 0.45 &&
+    adaptation.parameters.initiative < 0.5
+  ) {
     return null;
   }
 
@@ -75,6 +78,32 @@ export function pickUnsharedStoryBeat(
     }
   }
   return null;
+}
+
+function selectAppliedTraits(
+  identity: CharacterIdentity,
+  userText: string,
+  attachedNews: NewsItem[],
+): string[] {
+  const normalized = userText.toLowerCase();
+  const traits: string[] = [identity.stableTraits[0]!];
+
+  if (/(устал|выгорел|тяжел|тяжёл|грустн|тревож|пережива|накрыло|завал|плохо)/u.test(normalized)) {
+    traits.push(identity.stableTraits[3]!);
+  }
+  if (/(курс|сколько стоит|прогноз|квантов|кто выиграл|точно знаешь|\?)/u.test(normalized) || attachedNews.length > 0) {
+    traits.push(identity.stableTraits[2]!);
+  }
+  if (/(всегда лучше|глупост|бред|спор|не прав|чушь|переоцен|24\/7|скучн)/u.test(normalized)) {
+    traits.push(identity.stableTraits[1]!);
+  }
+  if (traits.length < 2) {
+    traits.push(identity.stableTraits[1]!);
+  }
+  if (traits.length < 3 && /(винил|пластинк|кофе|мастерск|звук|кино|архитектур)/u.test(normalized)) {
+    traits.push(identity.stableTraits[4]!);
+  }
+  return [...new Set(traits)].slice(0, 3);
 }
 
 export function composeTurnContext(params: {
@@ -91,31 +120,25 @@ export function composeTurnContext(params: {
     params;
 
   const selectedMemories = selectRelevantMemories(memories, userText, 8);
-  // Keep verified news discussions cleanly separated from fictional personal storylines
+  // Keep verified news discussions strictly separated from fictional personal storylines
   const pickedStory =
     attachedNews.length > 0 ? null : pickUnsharedStoryBeat(storylines, adaptation, userText);
 
-  const appliedTraits = [
-    identity.stableTraits[0]!,
-    identity.stableTraits[1]!,
-    identity.stableTraits[3]!,
-  ];
-
-  const hasFiction = pickedStory !== null;
-  const hasNews = attachedNews.length > 0;
+  const appliedTraits = selectAppliedTraits(identity, userText, attachedNews);
   const epistemicTag: ContentEpistemicTag =
-    hasFiction && hasNews
-      ? 'mixed_fiction_and_news'
-      : hasNews
-        ? 'verified_news'
-        : hasFiction
-          ? 'fictional_life'
-          : 'conversation';
+    attachedNews.length > 0
+      ? 'verified_news'
+      : pickedStory !== null
+        ? 'fictional_life'
+        : 'conversation';
 
   const topTopics = Object.entries(adaptation.topicWeights)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 3)
-    .map(([key, weight]) => `${TOPIC_LABELS_RU[key as keyof typeof TOPIC_LABELS_RU]} (${Math.round(weight * 100)}%)`)
+    .map(
+      ([key, weight]) =>
+        `${TOPIC_LABELS_RU[key as keyof typeof TOPIC_LABELS_RU]} (${Math.round(weight * 100)}%)`,
+    )
     .join(', ');
 
   const friendsSummary = identity.friends
@@ -130,10 +153,12 @@ export function composeTurnContext(params: {
   const newsBlock =
     attachedNews.length > 0
       ? attachedNews
-          .map(
-            (n) =>
-              `- ПРОВЕРЯЕМАЯ НОВОСТЬ (${n.sourceName}, ${n.publishedAt.slice(0, 10)}): «${n.title}». ${n.summary} (Источник: ${n.url})`,
-          )
+          .map((n) => {
+            const label = n.verified
+              ? `ПРОВЕРЯЕМАЯ НОВОСТЬ (${n.sourceName}, ${n.publishedAt.slice(0, 10)})`
+              : `ДЕМО-ПРИМЕР НОВОСТИ (${n.sourceName}, офлайн-резерв, не живая лента)`;
+            return `- ${label}: «${n.title}». ${n.summary} (Источник: ${n.url})`;
+          })
           .join('\n')
       : '- В этом сообщении нет прикреплённых реальных новостей.';
 
@@ -168,7 +193,7 @@ export function composeTurnContext(params: {
     memoriesBlock,
     storyBlock,
     '',
-    '=== СЛОЙ 4: ПРОВЕРЯЕМЫЕ НОВОСТИ ===',
+    '=== СЛОЙ 4: НОВОСТИ ===',
     newsBlock,
     '',
     '=== СЛОЙ 5: АДАПТАЦИЯ ПОДАЧИ (в границах личности) ===',

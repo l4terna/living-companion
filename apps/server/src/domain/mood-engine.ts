@@ -89,7 +89,7 @@ export function applyMoodShift(
   const nextMood = buildMoodState(nextValence, nextEnergy, input.nowIso);
 
   const event: MoodEvent = {
-    id: `mood-${crypto.randomUUID().slice(0, 8)}`,
+    id: `mood-${crypto.randomUUID()}`,
     causeType: input.causeType,
     causeTitle: input.causeTitle,
     causeDetail: input.causeDetail,
@@ -114,30 +114,14 @@ export interface MessageMoodSignal {
 
 /**
  * Deterministic emotional-context detector for incoming user messages.
- * Keeps mood transitions explainable and reproducible even without external LLM calls.
+ * Priority order: conflict/distress BEFORE generic gratitude so mixed sentences like
+ * "Спасибо, что выслушал, я сегодня очень устал" trigger empathy rather than a joy boost.
+ * Short stems use Cyrillic word boundaries so "Петроградка" / "архитектура" never false-match.
  */
-export function analyzeUserMessageMoodImpact(text: string): MessageMoodSignal | null {
+export function analyzeUserMessageMoodImpact(text: string): MessageMoodSignal {
   const normalized = text.toLowerCase();
 
-  if (/(спасибо|круто|классн|обожа|рад|ура|отлично|здорово|получилось|выиграл|сдал|крутая история)/u.test(normalized)) {
-    return {
-      valenceDelta: 12,
-      energyDelta: 8,
-      causeTitle: 'Тёплый и воодушевляющий тон разговора',
-      causeDetail: 'Собеседник поделился хорошей новостью или тёплой реакцией — это подняло настроение и энергию.',
-    };
-  }
-
-  if (/(устал|выгорел|тяжел|тяжёл|плохо|грустн|тревож|страшн|пережива|одинок|сорвал|накрыло|завал)/u.test(normalized)) {
-    return {
-      valenceDelta: -8,
-      energyDelta: -6,
-      causeTitle: 'Эмпатический отклик на непростой разговор',
-      causeDetail: 'Собеседник упомянул усталость или тревогу — Илья переключился в более тихий, вдумчивый режим.',
-    };
-  }
-
-  if (/(бесит|дурак|бред|ерунда|достал|ненавиж|раздраж|глупост|отстань|чушь)/u.test(normalized)) {
+  if (/(?:^|[^а-яё])(бесит|дурак|бред|ерунда|достал|ненавиж|раздраж|глупост|отстань|чушь)/u.test(normalized)) {
     return {
       valenceDelta: -18,
       energyDelta: 10,
@@ -146,7 +130,29 @@ export function analyzeUserMessageMoodImpact(text: string): MessageMoodSignal | 
     };
   }
 
-  if (/(винил|пластинк|музык|джаз|кино|кофе|петербург|питер|мастерск|тимур|аня|лера)/u.test(normalized)) {
+  if (/(?:^|[^а-яё])(устал|выгорел|тяжел|тяжёл|плохо|грустн|тревож|страшн|пережива|одинок|сорвал|накрыло|завал|ужасн)/u.test(normalized)) {
+    return {
+      valenceDelta: -8,
+      energyDelta: -6,
+      causeTitle: 'Эмпатический отклик на непростой разговор',
+      causeDetail: 'Собеседник упомянул усталость или тревогу — Илья переключился в более тихий, вдумчивый режим.',
+    };
+  }
+
+  if (
+    /(?:^|[^а-яё])(спасибо|круто|классн|обожа|отлично|здорово|получилось|выиграл|сдал|крутая\s+история|ура(?=$|[^а-яё])|рад(?:а|ы)?(?=$|[^а-яё]))/u.test(
+      normalized,
+    )
+  ) {
+    return {
+      valenceDelta: 12,
+      energyDelta: 8,
+      causeTitle: 'Тёплый и воодушевляющий тон разговора',
+      causeDetail: 'Собеседник поделился хорошей новостью или тёплой реакцией — это подняло настроение и энергию.',
+    };
+  }
+
+  if (/(?:^|[^а-яё])(винил|пластинк|музык|джаз|кино|кофе|петербург|питер|мастерск|тимур|ан[яюеией](?=$|[^а-яё])|лер[ауеыой](?=$|[^а-яё]))/u.test(normalized)) {
     return {
       valenceDelta: 8,
       energyDelta: 6,
@@ -155,7 +161,7 @@ export function analyzeUserMessageMoodImpact(text: string): MessageMoodSignal | 
     };
   }
 
-  if (/(новост|произош|случилось в городе|повестк)/u.test(normalized)) {
+  if (/(?:^|[^а-яё])(новост|произош|случилось\s+в\s+городе|повестк)/u.test(normalized)) {
     return {
       valenceDelta: -2,
       energyDelta: 4,

@@ -49,7 +49,10 @@ function NewsAttachmentCard({ news }: { news: NewsItem }) {
     <div className="relative mt-3 overflow-hidden rounded-2xl border border-line bg-canvas/80 py-2.5 pr-3.5 pl-4">
       <div className="absolute inset-y-0 left-0 w-[3px] bg-news" aria-hidden="true" />
       <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
-        <span className="font-medium text-news">{news.sourceName}</span>
+        <span className="font-medium text-news">
+          {news.sourceName}
+          {!news.verified ? ' · офлайн-пример' : ''}
+        </span>
         <span className="text-subtle">
           {new Date(news.publishedAt).toLocaleDateString('ru-RU', {
             day: 'numeric',
@@ -109,7 +112,7 @@ function MessageRow({
             {message.attachedNews.map((n) => (
               <div
                 key={n.id}
-                className="mt-2.5 border-l-2 border-white/35 pl-2.5 text-[12.5px] opacity-90"
+                className="mt-2.5 border-l-2 border-current/30 pl-2.5 text-[12.5px] opacity-90"
               >
                 <div className="opacity-75">{n.sourceName}</div>
                 <p className="mt-0.5 font-medium leading-snug">{n.title}</p>
@@ -171,6 +174,7 @@ function MessageRow({
               <div className="flex items-center justify-between gap-3 text-[12px] text-subtle">
                 <button
                   type="button"
+                  aria-expanded={whyOpen}
                   onClick={() => setWhyOpen((prev) => !prev)}
                   className="inline-flex items-center gap-1 transition-colors hover:text-main"
                 >
@@ -185,6 +189,7 @@ function MessageRow({
                 >
                   <button
                     type="button"
+                    aria-pressed={message.feedbackGiven.includes('shorter')}
                     onClick={() => onFeedback(message.id, 'shorter')}
                     className={`transition-colors hover:text-main ${
                       message.feedbackGiven.includes('shorter') ? 'font-medium text-accent' : ''
@@ -194,6 +199,7 @@ function MessageRow({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={message.feedbackGiven.includes('deeper')}
                     onClick={() => onFeedback(message.id, 'deeper')}
                     className={`transition-colors hover:text-main ${
                       message.feedbackGiven.includes('deeper') ? 'font-medium text-accent' : ''
@@ -203,8 +209,9 @@ function MessageRow({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onFeedback(message.id, 'like')}
                     aria-label="Нравится ответ"
+                    aria-pressed={message.feedbackGiven.includes('like')}
+                    onClick={() => onFeedback(message.id, 'like')}
                     className={`inline-flex items-center transition-colors hover:text-main ${
                       message.feedbackGiven.includes('like') ? 'text-pine' : ''
                     }`}
@@ -226,6 +233,12 @@ function MessageRow({
                     <span className="font-medium text-main">Настроение: </span>
                     {prov.moodEffectSummary}
                   </p>
+                  {prov.appliedTraits.length > 0 ? (
+                    <p>
+                      <span className="font-medium text-main">Черты характера: </span>
+                      {prov.appliedTraits.join('; ')}
+                    </p>
+                  ) : null}
                   {prov.usedMemorySummaries.length > 0 ? (
                     <p>
                       <span className="font-medium text-main">Вспомнил: </span>
@@ -269,7 +282,7 @@ export function ChatPane({
   errorState: {
     message: string;
     persistedUserMessageId: string | null;
-    failedPayload?: { content: string; newsId?: string };
+    failedPayload?: { content: string; newsId?: string; newsItem?: NewsItem | null };
   } | null;
   attachedNews: NewsItem | null;
   focusTrigger: number;
@@ -279,17 +292,34 @@ export function ChatPane({
   onFeedback: (messageId: string, signal: FeedbackSignal) => void;
 }) {
   const [draft, setDraft] = useState('');
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const hasInitialScrolledRef = useRef(false);
 
   const lastMessageId = messages[messages.length - 1]?.id;
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
 
   useEffect(() => {
-    const raf = window.requestAnimationFrame(() => {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    });
-    return () => window.cancelAnimationFrame(raf);
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    if (!hasInitialScrolledRef.current) {
+      hasInitialScrolledRef.current = true;
+      bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+      return;
+    }
+
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    const isNearBottom = distanceFromBottom < 260;
+
+    if (isNearBottom || sending || errorState) {
+      const raf = window.requestAnimationFrame(() => {
+        bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
   }, [lastMessageId, messages.length, sending, errorState]);
 
   useEffect(() => {
@@ -318,7 +348,7 @@ export function ChatPane({
 
   return (
     <section aria-label="Переписка" className="flex h-full min-h-0 flex-col bg-canvas">
-      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
         <div className="mx-auto flex max-w-[720px] flex-col gap-4">
           {messages.map((msg) => (
             <MessageRow
@@ -359,9 +389,12 @@ export function ChatPane({
                 <WarningCircle size={20} weight="fill" className="mt-0.5 shrink-0 text-danger" />
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold text-main">Не удалось получить ответ</p>
-                  <p className="mt-0.5 text-[13px] text-muted">
-                    Ваше сообщение сохранено — попробуйте ещё раз.
-                  </p>
+                  <p className="mt-0.5 text-[13px] text-muted">{errorState.message}</p>
+                  {errorState.persistedUserMessageId ? (
+                    <p className="mt-1 text-[12.5px] text-subtle">
+                      Ваше сообщение и вся переписка сохранены.
+                    </p>
+                  ) : null}
                   {errorState.persistedUserMessageId || errorState.failedPayload ? (
                     <button
                       type="button"
@@ -382,7 +415,7 @@ export function ChatPane({
         </div>
       </div>
 
-      {/* Minimal Composer (never locks typing while reply is generating) */}
+      {/* Minimal Composer */}
       <div className="border-t border-line bg-canvas/95 px-3 pt-2.5 pb-3 backdrop-blur-md sm:px-6 sm:pb-4">
         <div className="mx-auto max-w-[720px]">
           {attachedNews ? (
@@ -409,7 +442,7 @@ export function ChatPane({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   handleSubmit();
                 }

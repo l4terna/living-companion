@@ -12,16 +12,22 @@ async function main() {
   const newsService = new NewsService(config, store);
   const service = new CompanionService(store, llmClient, newsService);
 
-  const app = await buildHttpApp({ config, service });
+  const app = await buildHttpApp({ service });
 
+  let shuttingDown = false;
   const shutdown = async () => {
-    await app.close();
-    store.close();
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      await app.close();
+    } finally {
+      store.close();
+    }
     process.exit(0);
   };
 
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
 
   await app.listen({ port: config.PORT, host: config.HOST });
   const engine = llmClient.getEngineInfo();

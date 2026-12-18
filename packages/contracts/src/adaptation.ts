@@ -20,6 +20,8 @@ export const TopicKeySchema = z.enum([
 
 export type TopicKey = z.infer<typeof TopicKeySchema>;
 
+export { TOPIC_LABELS_RU } from './labels.js';
+
 export const ParameterBoundsSchema = z.object({
   key: AdaptationParameterKeySchema,
   labelRu: z.string().min(1),

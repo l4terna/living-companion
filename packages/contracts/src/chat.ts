@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { AdaptationStateSchema, FeedbackSignalSchema } from './adaptation.js';
+import {
+  AdaptationParametersSchema,
+  AdaptationStateSchema,
+  FeedbackSignalSchema,
+} from './adaptation.js';
 import { CharacterIdentitySchema } from './identity.js';
 import { MemoryItemSchema } from './memory.js';
 import { MoodEventSchema, MoodLabelSchema, MoodStateSchema } from './mood.js';
@@ -13,7 +17,6 @@ export const ContentEpistemicTagSchema = z.enum([
   'conversation',
   'fictional_life',
   'verified_news',
-  'mixed_fiction_and_news',
 ]);
 export type ContentEpistemicTag = z.infer<typeof ContentEpistemicTagSchema>;
 
@@ -27,13 +30,7 @@ export const ReplyProvenanceSchema = z.object({
   usedMemorySummaries: z.array(z.string()),
   referencedStoryBeatTitle: z.string().nullable(),
   referencedNewsIds: z.array(z.string()),
-  adaptationSnapshot: z.object({
-    initiative: z.number(),
-    verbosity: z.number(),
-    directness: z.number(),
-    newsInterest: z.number(),
-    personalStoriesWeight: z.number(),
-  }),
+  adaptationSnapshot: AdaptationParametersSchema,
   epistemicTag: ContentEpistemicTagSchema,
   newMemoriesCount: z.number().int().min(0),
 });
@@ -45,6 +42,7 @@ export const ChatMessageSchema = z.object({
   role: MessageRoleSchema,
   content: z.string().min(1),
   createdAt: z.string().datetime(),
+  replyToMessageId: z.string().nullable().default(null),
   attachedNews: z.array(NewsItemSchema).default([]),
   epistemicTag: ContentEpistemicTagSchema.default('conversation'),
   provenance: ReplyProvenanceSchema.nullable().default(null),
@@ -56,7 +54,6 @@ export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export const SendMessageRequestSchema = z.object({
   content: z.string().trim().min(1).max(3000),
   newsId: z.string().min(1).optional(),
-  simulateFailure: z.boolean().optional(),
 });
 
 export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>;
@@ -64,7 +61,6 @@ export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>;
 export const RetryMessageRequestSchema = z.object({
   userMessageId: z.string().min(1),
   newsId: z.string().min(1).optional(),
-  simulateFailure: z.boolean().optional(),
 });
 
 export type RetryMessageRequest = z.infer<typeof RetryMessageRequestSchema>;

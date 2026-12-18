@@ -1,4 +1,4 @@
-import type { CharacterIdentity, MemoryItem } from '@companion/contracts';
+import type { CharacterIdentity, MemoryItem, Storyline } from '@companion/contracts';
 
 export interface StoryStageScript {
   title: string;
@@ -7,6 +7,7 @@ export interface StoryStageScript {
   valenceDelta: number;
   energyDelta: number;
   continuityNote: string;
+  friendStatusUpdates?: Record<string, string>;
   memoryFact?: {
     subject: 'character' | 'friend';
     entityName: string;
@@ -129,7 +130,10 @@ export const STORYLINE_BLUEPRINTS: StorylineBlueprint[] = [
         involvedFriends: ['Лера'],
         valenceDelta: -8,
         energyDelta: -10,
-        continuityNote: 'Продолжение ветки Micro Seiki: задержка объяснена следами старого ремонта; Лера помогла найти детали.',
+        continuityNote: 'Задержка ремонта объяснена следами старой пайки; Лера помогла найти оригинальные детали.',
+        friendStatusUpdates: {
+          Лера: 'Помогла Илье найти детали у старого радиоинженера на Юноне и продолжает сводить звук для премьеры.',
+        },
         memoryFact: {
           subject: 'friend',
           entityName: 'Лера',
@@ -145,7 +149,7 @@ export const STORYLINE_BLUEPRINTS: StorylineBlueprint[] = [
         involvedFriends: ['Лера'],
         valenceDelta: 18,
         energyDelta: 12,
-        continuityNote: 'Логичное завершение ремонта после получения деталей от контакта Леры: скорость стабилизирована, фон устранён.',
+        continuityNote: 'Логичное завершение ремонта после получения деталей от контакта Леры: скорость стабилизирована.',
         memoryFact: {
           subject: 'character',
           entityName: 'Илья',
@@ -169,7 +173,7 @@ export const STORYLINE_BLUEPRINTS: StorylineBlueprint[] = [
         involvedFriends: ['Тимур'],
         valenceDelta: 4,
         energyDelta: 5,
-        continuityNote: 'Исходное состояние: Тимур хочет 2 столика во дворе, есть сопротивление жильцов из-за возможного шума.',
+        continuityNote: 'Исходное состояние: Тимур хочет 2 столика во дворе, есть сопротивление жильцов из-за шума.',
       },
       {
         title: 'Спор с Тимуром о смете и дипломатия Ани',
@@ -178,7 +182,11 @@ export const STORYLINE_BLUEPRINTS: StorylineBlueprint[] = [
         involvedFriends: ['Тимур', 'Аня'],
         valenceDelta: -5,
         energyDelta: -4,
-        continuityNote: 'Продолжение ветки двора: спор Ильи с Тимуром по делу, Аня подключилась как архитектор и предложила компромисс для жильцов.',
+        continuityNote: 'После отказа жильцов Аня подключилась как архитектор и предложила компромиссный эскиз.',
+        friendStatusUpdates: {
+          Тимур: 'Поспорил с Ильёй о смете, но уже несёт эскиз Ани старшей по дому на согласование.',
+          Аня: 'Нарисовала для Тимура аккуратный эскиз веранды с тихим режимом до 21:00.',
+        },
         memoryFact: {
           subject: 'friend',
           entityName: 'Тимур',
@@ -194,7 +202,10 @@ export const STORYLINE_BLUEPRINTS: StorylineBlueprint[] = [
         involvedFriends: ['Тимур', 'Аня'],
         valenceDelta: 15,
         energyDelta: 10,
-        continuityNote: 'Прямое следствие эскиза Ани и компромисса по времени: веранда согласована на пробный месяц.',
+        continuityNote: 'Следствие эскиза Ани и компромисса по времени: веранда согласована на пробный месяц.',
+        friendStatusUpdates: {
+          Тимур: 'Согласовал веранду «Сквозняка» на пробный месяц и готовит первый субботний каппинг во дворе.',
+        },
         memoryFact: {
           subject: 'friend',
           entityName: 'Аня',
@@ -227,7 +238,17 @@ export const STORYLINE_BLUEPRINTS: StorylineBlueprint[] = [
         involvedFriends: ['Аня', 'Лера'],
         valenceDelta: -10,
         energyDelta: -12,
-        continuityNote: 'Технический форс-мажор в ветке киноклуба; решение найдено через театральные контакты Леры.',
+        continuityNote: 'Технический форс-мажор с проектором решён через театральные контакты Леры.',
+        friendStatusUpdates: {
+          Лера: 'Выручила киноклуб запасным проектором из театральной студии прямо перед показом.',
+        },
+        memoryFact: {
+          subject: 'friend',
+          entityName: 'Лера',
+          category: 'киноклуб',
+          fact: 'Лера помогла достать запасной проектор у театральной студии, когда в лофте сгорела лампа.',
+          importance: 4,
+        },
       },
       {
         title: 'Аншлаг на 24 человека и долгий разговор после титров',
@@ -236,11 +257,51 @@ export const STORYLINE_BLUEPRINTS: StorylineBlueprint[] = [
         involvedFriends: ['Аня', 'Лера'],
         valenceDelta: 16,
         energyDelta: 8,
-        continuityNote: 'После замены проектора показ состоялся с документалкой, которую предлагал Илья, а Аня организовала чайный стол.',
+        continuityNote: 'После замены проектора показ состоялся с документалкой о джаз-кисса и чайным столом Ани.',
+        friendStatusUpdates: {
+          Аня: 'После аншлага в киноклубе уже выбирает старое чешское кино для следующего вечера.',
+        },
+        memoryFact: {
+          subject: 'friend',
+          entityName: 'Аня',
+          category: 'киноклуб',
+          fact: 'Показ документалки о джаз-кисса в киноклубе собрал 24 человека и долгую беседу под чай Ани.',
+          importance: 4,
+        },
       },
     ],
   },
 ];
+
+/**
+ * Derives up-to-date friend statuses from active storylines so ProfileTab and LLM prompts
+ * never contradict already resolved story beats.
+ */
+export function resolveIdentityWithStorylines(
+  base: CharacterIdentity,
+  storylines: Storyline[],
+): CharacterIdentity {
+  const statusByFriend = new Map<string, string>();
+  for (const line of storylines) {
+    const bp = STORYLINE_BLUEPRINTS.find((b) => b.id === line.id);
+    if (!bp) continue;
+    for (let idx = 0; idx <= line.currentStage; idx += 1) {
+      const updates = bp.stages[idx]?.friendStatusUpdates;
+      if (!updates) continue;
+      for (const [friendName, nextStatus] of Object.entries(updates)) {
+        statusByFriend.set(friendName, nextStatus);
+      }
+    }
+  }
+
+  return {
+    ...base,
+    friends: base.friends.map((friend) => ({
+      ...friend,
+      currentStatus: statusByFriend.get(friend.name) ?? friend.currentStatus,
+    })),
+  };
+}
 
 export function createInitialMemories(nowIso: string): MemoryItem[] {
   return [
@@ -263,7 +324,7 @@ export function createInitialMemories(nowIso: string): MemoryItem[] {
       subject: 'friend',
       entityName: 'Тимур',
       category: 'кофейня',
-      fact: 'Тимур управляет кофейней «Сквозняк» и мечтает согласовать тихую веранду на два столика во дворе.',
+      fact: 'Тимур управляет кофейней «Сквозняк» и хочет согласовать тихую веранду на два столика во дворе.',
       importance: 4,
       provenance: 'seed',
       sourceMessageId: null,

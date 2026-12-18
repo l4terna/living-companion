@@ -14,16 +14,20 @@ export function MemoryTab({ memories }: { memories: MemoryItem[] }) {
   const active = memories.filter((m) => m.supersededById === null);
   const superseded = memories.filter((m) => m.supersededById !== null);
   const visible = filter === 'all' ? active : active.filter((m) => m.subject === filter);
+  const visibleSuperseded =
+    filter === 'all' ? superseded : superseded.filter((m) => m.subject === filter);
 
   return (
     <div className="space-y-4 stagger-children">
-      <div className="grid grid-cols-4 gap-1 rounded-2xl bg-raised p-1">
+      <div role="tablist" aria-label="Категории памяти" className="grid grid-cols-4 gap-1 rounded-2xl bg-raised p-1">
         {(['all', 'user', 'character', 'friend'] as const).map((key) => {
           const selected = filter === key;
           return (
             <button
               key={key}
               type="button"
+              role="tab"
+              aria-selected={selected}
               onClick={() => setFilter(key)}
               className={`rounded-xl py-1.5 text-[12px] font-medium transition-all ${
                 selected
@@ -62,11 +66,11 @@ export function MemoryTab({ memories }: { memories: MemoryItem[] }) {
         )}
       </div>
 
-      {superseded.length > 0 ? (
+      {visibleSuperseded.length > 0 ? (
         <div>
           <SectionHeader title="Прежние версии" />
           <GroupedList>
-            {superseded.map((item) => (
+            {visibleSuperseded.map((item) => (
               <div key={item.id} className="p-3.5 text-[12.5px]">
                 <p className="line-through text-subtle">{item.fact}</p>
                 {item.explanation ? (

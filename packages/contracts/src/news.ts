@@ -6,17 +6,29 @@ export type NewsOrigin = z.infer<typeof NewsOriginSchema>;
 export const NewsScopeSchema = z.enum(['city', 'country']);
 export type NewsScope = z.infer<typeof NewsScopeSchema>;
 
+const HttpUrlSchema = z
+  .string()
+  .url()
+  .refine((val) => {
+    try {
+      const protocol = new URL(val).protocol;
+      return protocol === 'http:' || protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Only http and https URLs are permitted');
+
 export const NewsItemSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
   summary: z.string().min(1),
   sourceName: z.string().min(1),
-  url: z.string().url(),
+  url: HttpUrlSchema,
   scope: NewsScopeSchema,
   publishedAt: z.string().datetime(),
   fetchedAt: z.string().datetime(),
   origin: NewsOriginSchema,
-  verified: z.literal(true),
+  verified: z.boolean(),
 });
 
 export type NewsItem = z.infer<typeof NewsItemSchema>;

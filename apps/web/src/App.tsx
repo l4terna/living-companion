@@ -8,6 +8,7 @@ import type {
 import {
   Brain,
   CalendarPlus,
+  CaretRight,
   ChatCircleDots,
   CircleNotch,
   Moon,
@@ -18,7 +19,7 @@ import {
   UserCircle,
 } from '@phosphor-icons/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiRequestError } from './api/client';
 import { ChatPane } from './components/chat/ChatPane';
 import { AdaptationTab } from './components/sidebar/AdaptationTab';
@@ -39,12 +40,25 @@ const INSPECTOR_TABS: Array<{ id: InspectorTab; label: string; icon: typeof User
   { id: 'adaptation', label: 'Стиль', icon: SlidersHorizontal },
 ];
 
+function readSavedTheme(): 'light' | 'dark' {
+  try {
+    return window.localStorage.getItem('companion-theme') === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+function writeSavedTheme(theme: 'light' | 'dark'): void {
+  try {
+    window.localStorage.setItem('companion-theme', theme);
+  } catch {
+    // Ignore storage errors in restricted browsing contexts
+  }
+}
+
 export function App() {
   const queryClient = useQueryClient();
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = window.localStorage.getItem('companion-theme');
-    return saved === 'dark' ? 'dark' : 'light';
-  });
+  const [theme, setTheme] = useState<'light' | 'dark'>(readSavedTheme);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('life');
   const [mobileTab, setMobileTab] = useState<MobileTab>('chat');
   const [attachedNews, setAttachedNews] = useState<NewsItem | null>(null);
@@ -52,22 +66,37 @@ export function App() {
   const [errorState, setErrorState] = useState<{
     message: string;
     persistedUserMessageId: string | null;
-    failedPayload?: { content: string; newsId?: string };
+    failedPayload?: { content: string; newsId?: string; newsItem?: NewsItem | null };
   } | null>(null);
   const [toast, setToast] = useState<{ id: number; tone: 'success' | 'error'; text: string } | null>(
     null,
   );
+  const toastTimerRef = useRef<number | null>(null);
+  const toastSeqRef = useRef(0);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    window.localStorage.setItem('companion-theme', theme);
+    writeSavedTheme(theme);
   }, [theme]);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
   const showToast = useCallback((tone: 'success' | 'error', text: string) => {
-    const id = Date.now();
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastSeqRef.current += 1;
+    const id = toastSeqRef.current;
     setToast({ id, tone, text });
-    window.setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
       setToast((prev) => (prev?.id === id ? null : prev));
+      toastTimerRef.current = null;
     }, 3200);
   }, []);
 
@@ -88,6 +117,7 @@ export function App() {
     mutationFn: (payload: { content: string; newsId?: string; newsItem?: NewsItem | null }) =>
       api.sendMessage({ content: payload.content, newsId: payload.newsId }),
     onMutate: async (payload) => {
+      await queryClient.cancelQueries({ queryKey: ['companion-state'] });
       setErrorState(null);
       setAttachedNews(null);
       const previous = queryClient.getQueryData<CompanionStateSnapshot>(['companion-state']);
@@ -97,6 +127,7 @@ export function App() {
           role: 'user',
           content: payload.content,
           createdAt: new Date().toISOString(),
+          replyToMessageId: null,
           attachedNews: payload.newsItem ? [payload.newsItem] : [],
           epistemicTag: payload.newsItem ? 'verified_news' : 'conversation',
           provenance: null,
@@ -109,29 +140,39 @@ export function App() {
       }
       return { previous, payload };
     },
-    onSuccess: (res) => {
+    onSuccess: (res, _payload, context) => {
       setErrorState(null);
       applySnapshot(res.snapshot);
       const newMem = res.assistantMessage.provenance?.newMemoriesCount ?? 0;
-      if (newMem > 0) {
+      const moodChanged =
+        context?.previous && context.previous.mood.label !== res.snapshot.mood.label;
+      if (newMem > 0 && moodChanged) {
+        showToast('success', `Запомнил новое · настроение: ${res.snapshot.mood.labelRu}`);
+      } else if (newMem > 0) {
         showToast('success', 'Илья запомнил новое о вас');
+      } else if (moodChanged) {
+        showToast('success', `Настроение: ${res.snapshot.mood.labelRu}`);
       }
     },
-    onError: (err, payload) => {
-      if (err instanceof ApiRequestError) {
-        if (err.snapshot) applySnapshot(err.snapshot);
+    onError: (err, payload, context) => {
+      if (err instanceof ApiRequestError && err.snapshot) {
+        applySnapshot(err.snapshot);
         setErrorState({
           message: err.message,
           persistedUserMessageId: err.persistedUserMessageId,
-          failedPayload: err.persistedUserMessageId
-            ? undefined
-            : { content: payload.content, newsId: payload.newsId },
+          failedPayload: err.persistedUserMessageId ? undefined : payload,
         });
       } else {
+        if (context?.previous) {
+          applySnapshot(context.previous);
+        }
         setErrorState({
-          message: 'Нет связи с сервером. Попробуйте ещё раз.',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Нет связи с сервером. Проверьте подключение и попробуйте ещё раз.',
           persistedUserMessageId: null,
-          failedPayload: { content: payload.content, newsId: payload.newsId },
+          failedPayload: payload,
         });
       }
     },
@@ -173,6 +214,7 @@ export function App() {
           : `Наступил День ${res.snapshot.dayNumber}`,
       );
     },
+    onError: () => showToast('error', 'Не удалось перейти к новому дню'),
   });
 
   const refreshNewsMutation = useMutation({
@@ -189,22 +231,28 @@ export function App() {
   const feedbackMutation = useMutation({
     mutationFn: ({ messageId, signal }: { messageId: string; signal: FeedbackSignal }) =>
       api.submitFeedback(messageId, signal),
-    onMutate: ({ messageId, signal }) => {
-      queryClient.setQueryData<CompanionStateSnapshot>(['companion-state'], (prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          messages: prev.messages.map((m) =>
+    onMutate: async ({ messageId, signal }) => {
+      await queryClient.cancelQueries({ queryKey: ['companion-state'] });
+      const previous = queryClient.getQueryData<CompanionStateSnapshot>(['companion-state']);
+      if (previous) {
+        queryClient.setQueryData<CompanionStateSnapshot>(['companion-state'], {
+          ...previous,
+          messages: previous.messages.map((m) =>
             m.id === messageId && !m.feedbackGiven.includes(signal)
               ? { ...m, feedbackGiven: [...m.feedbackGiven, signal] }
               : m,
           ),
-        };
-      });
+        });
+      }
+      return { previous };
     },
     onSuccess: (res) => {
       applySnapshot(res.snapshot);
       showToast('success', 'Илья учёл пожелание');
+    },
+    onError: (_err, _vars, context) => {
+      if (context?.previous) applySnapshot(context.previous);
+      showToast('error', 'Не удалось сохранить отклик');
     },
   });
 
@@ -213,6 +261,7 @@ export function App() {
     onSuccess: (res) => {
       applySnapshot(res.snapshot);
     },
+    onError: () => showToast('error', 'Не удалось обновить настройки стиля'),
   });
 
   const resetAdaptationMutation = useMutation({
@@ -221,6 +270,7 @@ export function App() {
       applySnapshot(res.snapshot);
       showToast('success', 'Настройки стиля сброшены');
     },
+    onError: () => showToast('error', 'Не удалось сбросить настройки'),
   });
 
   const snapshot = stateQuery.data;
@@ -243,42 +293,40 @@ export function App() {
       return;
     }
     if (errorState.failedPayload) {
-      // Remove stale optimistic duplicate before resending
-      queryClient.setQueryData<CompanionStateSnapshot>(['companion-state'], (prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          messages: prev.messages.filter((m) => !m.id.startsWith('optimistic-')),
-        };
-      });
-      sendMutation.mutate({
-        content: errorState.failedPayload.content,
-        newsId: errorState.failedPayload.newsId,
-      });
+      sendMutation.mutate(errorState.failedPayload);
     }
   };
 
-  if (stateQuery.isLoading || !snapshot) {
+  // Check error BEFORE loading/!snapshot so startup failures always show a recoverable error screen
+  if (stateQuery.isError && !snapshot) {
     return (
       <div className="grid h-full place-items-center bg-canvas p-6 text-center">
-        <p className="text-[14px] text-muted">Загрузка…</p>
-      </div>
-    );
-  }
-
-  if (stateQuery.isError) {
-    return (
-      <div className="grid h-full place-items-center bg-canvas p-6 text-center">
-        <div className="max-w-sm rounded-3xl border border-line bg-surface p-6 shadow-[var(--shadow-card)]">
+        <div
+          role="alert"
+          className="max-w-sm rounded-3xl border border-line bg-surface p-6 shadow-[var(--shadow-card)]"
+        >
           <p className="font-semibold text-main">Не удалось подключиться</p>
+          <p className="mt-1.5 text-[13px] text-muted">
+            {stateQuery.error instanceof Error
+              ? stateQuery.error.message
+              : 'Проверьте, что сервер запущен.'}
+          </p>
           <button
             type="button"
-            onClick={() => stateQuery.refetch()}
+            onClick={() => void stateQuery.refetch()}
             className="mt-4 rounded-full bg-accent px-5 py-2 text-[13px] font-semibold text-accent-text"
           >
             Повторить
           </button>
         </div>
+      </div>
+    );
+  }
+
+  if (stateQuery.isLoading || !snapshot) {
+    return (
+      <div className="grid h-full place-items-center bg-canvas p-6 text-center" role="status">
+        <p className="text-[14px] text-muted">Загрузка…</p>
       </div>
     );
   }
@@ -331,6 +379,7 @@ export function App() {
           <button
             type="button"
             onClick={() => openInspectorTab('profile')}
+            aria-label="Открыть профиль и друзей Ильи"
             className="flex min-w-0 items-center gap-2.5 text-left transition-opacity hover:opacity-85"
           >
             <img
@@ -339,9 +388,12 @@ export function App() {
               className="size-9 shrink-0 rounded-full border border-line object-cover"
             />
             <div className="min-w-0">
-              <h1 className="truncate text-[16px] font-semibold leading-tight text-main">
-                {snapshot.identity.fullName}
-              </h1>
+              <div className="flex items-center gap-1">
+                <h1 className="truncate text-[16px] font-semibold leading-tight text-main">
+                  {snapshot.identity.fullName}
+                </h1>
+                <CaretRight size={13} className="shrink-0 text-subtle lg:hidden" aria-hidden="true" />
+              </div>
               <p className="flex items-center gap-1.5 truncate text-[12.5px] text-muted">
                 <span
                   className={`size-1.5 shrink-0 rounded-full ${MOOD_DOT_CLASS[snapshot.mood.label]}`}
@@ -414,7 +466,7 @@ export function App() {
           className="hidden min-h-0 w-[420px] shrink-0 flex-col border-l border-line bg-canvas/60 lg:flex xl:w-[448px]"
         >
           <div className="shrink-0 border-b border-line bg-surface/60 px-3 py-2.5">
-            <div className="grid grid-cols-5 gap-1 rounded-2xl bg-raised p-1">
+            <div role="tablist" aria-label="Разделы профиля" className="grid grid-cols-5 gap-1 rounded-2xl bg-raised p-1">
               {INSPECTOR_TABS.map((tab) => {
                 const Icon = tab.icon;
                 const active = inspectorTab === tab.id;
@@ -422,6 +474,8 @@ export function App() {
                   <button
                     key={tab.id}
                     type="button"
+                    role="tab"
+                    aria-selected={active}
                     onClick={() => setInspectorTab(tab.id)}
                     className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11.5px] font-medium transition-all ${
                       active
@@ -468,6 +522,7 @@ export function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                   setMobileTab(item.id);
                   if (item.id !== 'chat') setInspectorTab(item.id);

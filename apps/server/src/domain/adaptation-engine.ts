@@ -1,12 +1,13 @@
-import type {
-  AdaptationEvent,
-  AdaptationParameterKey,
-  AdaptationParameters,
-  AdaptationState,
-  FeedbackSignal,
-  ParameterBounds,
-  TopicKey,
-  TopicWeights,
+import {
+  TOPIC_LABELS_RU,
+  type AdaptationEvent,
+  type AdaptationParameterKey,
+  type AdaptationParameters,
+  type AdaptationState,
+  type FeedbackSignal,
+  type ParameterBounds,
+  type TopicKey,
+  type TopicWeights,
 } from '@companion/contracts';
 import crypto from 'node:crypto';
 
@@ -79,13 +80,7 @@ export const DEFAULT_TOPIC_WEIGHTS: TopicWeights = {
   culture_books: 0.6,
 };
 
-export const TOPIC_LABELS_RU: Record<TopicKey, string> = {
-  music_vinyl: 'Музыка и винил',
-  city_news: 'Петербург и новости',
-  work_projects: 'Работа и дела',
-  friends_life: 'Друзья и отношения',
-  culture_books: 'Кино, книги и кофе',
-};
+export { TOPIC_LABELS_RU };
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -139,7 +134,7 @@ export function applyParameterChanges(
     if (Math.abs(value - prev) < 0.005 && !clamped) continue;
     nextParams[key] = value;
     events.push({
-      id: `adapt-${crypto.randomUUID().slice(0, 8)}`,
+      id: `adapt-${crypto.randomUUID()}`,
       source,
       signalSummary,
       parameter: key,
@@ -158,7 +153,7 @@ export function applyParameterChanges(
     if (Math.abs(value - prev) < 0.005 && !clamped) continue;
     nextTopics[key] = value;
     events.push({
-      id: `adapt-${crypto.randomUUID().slice(0, 8)}`,
+      id: `adapt-${crypto.randomUUID()}`,
       source,
       signalSummary,
       parameter: `topic:${key}`,

@@ -1,12 +1,24 @@
-import type { MoodEvent, MoodState, Storyline } from '@companion/contracts';
+import type { MoodEvent, MoodLabel, MoodState, Storyline } from '@companion/contracts';
 import { GroupedList, MOOD_DOT_CLASS, SectionHeader } from '../ui/primitives';
 
+const MOOD_NAME_RU: Record<MoodLabel, string> = {
+  inspired: 'Воодушевлён',
+  warm: 'Тёплое спокойствие',
+  calm: 'Собранный',
+  thoughtful: 'Задумчивый',
+  tired: 'Вымотан',
+  irritated: 'На взводе',
+};
+
 function describeMoodShift(ev: MoodEvent): string {
+  if (ev.previousLabel !== ev.nextLabel) {
+    return `${MOOD_NAME_RU[ev.previousLabel]} → ${MOOD_NAME_RU[ev.nextLabel]}`;
+  }
   if (ev.valenceDelta >= 8) return 'настроение поднялось';
   if (ev.valenceDelta <= -8) return 'настроение упало';
   if (ev.energyDelta <= -8) return 'устал';
   if (ev.energyDelta >= 8) return 'прилив сил';
-  return 'спокойнее';
+  return 'ровнее';
 }
 
 export function LifeTab({
@@ -45,7 +57,9 @@ export function LifeTab({
             <div>
               <div className="mb-1.5 flex justify-between text-[12px] text-muted">
                 <span>Настрой</span>
-                <span>{valencePercent >= 60 ? 'светлый' : valencePercent <= 40 ? 'пасмурный' : 'ровный'}</span>
+                <span>
+                  {valencePercent >= 60 ? 'светлый' : valencePercent <= 40 ? 'пасмурный' : 'ровный'}
+                </span>
               </div>
               <div className="h-1.5 overflow-hidden rounded-full bg-raised">
                 <div
@@ -116,6 +130,7 @@ export function LifeTab({
                         {beat.title}
                       </p>
                       <p className="mt-0.5 leading-relaxed text-muted">{beat.summary}</p>
+                      <p className="mt-1 text-[12px] text-subtle">{beat.continuityNote}</p>
                     </div>
                   ))}
                 </div>
@@ -128,9 +143,9 @@ export function LifeTab({
       <div>
         <SectionHeader title="Что меняло настроение" />
         <GroupedList>
-          {moodHistory.slice(0, 6).map((ev) => (
+          {moodHistory.slice(0, 10).map((ev) => (
             <div key={ev.id} className="p-3.5 text-[13.5px]">
-              <div className="flex items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="font-medium text-main">{ev.causeTitle}</span>
                 <span className="shrink-0 text-[12px] text-subtle">{describeMoodShift(ev)}</span>
               </div>

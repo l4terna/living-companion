@@ -14,7 +14,7 @@
     "build": "pnpm --filter @companion/contracts build && pnpm --filter @companion/server build && pnpm --filter @companion/web build",
     "start": "pnpm --filter @companion/server start",
     "typecheck": "pnpm --filter @companion/contracts typecheck && pnpm --filter @companion/server typecheck && pnpm --filter @companion/web typecheck",
-    "test": "vitest run",
+    "test": "pnpm --filter @companion/contracts build && vitest run",
     "test:watch": "vitest"
   },
   "devDependencies": {

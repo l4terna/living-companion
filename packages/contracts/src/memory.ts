@@ -7,7 +7,6 @@ export const MemoryProvenanceSchema = z.enum([
   'user_chat',
   'storyline_event',
   'seed',
-  'manual_note',
 ]);
 export type MemoryProvenance = z.infer<typeof MemoryProvenanceSchema>;
 
