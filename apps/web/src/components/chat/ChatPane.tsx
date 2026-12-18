@@ -83,13 +83,26 @@ function MessageRow({
   onFeedback: (messageId: string, signal: FeedbackSignal) => void;
 }) {
   const [whyOpen, setWhyOpen] = useState(false);
+  const whyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (whyOpen && isLatestAssistant) {
+      const raf = window.requestAnimationFrame(() => {
+        whyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [whyOpen, isLatestAssistant]);
 
   if (message.role === 'user') {
+    const isOptimistic = message.id.startsWith('optimistic-');
     return (
       <div className="flex justify-end message-enter">
         <div className="max-w-[84%] sm:max-w-[74%]">
           <div
-            className="rounded-3xl rounded-br-lg px-4 py-3 text-[15.5px] leading-relaxed"
+            className={`rounded-3xl rounded-br-lg px-4 py-3 text-[15.5px] leading-relaxed transition-opacity ${
+              isOptimistic ? 'opacity-90' : 'opacity-100'
+            }`}
             style={{ background: 'var(--user-bubble)', color: 'var(--user-bubble-text)' }}
           >
             <p className="whitespace-pre-wrap break-words">{message.content}</p>
@@ -205,7 +218,10 @@ function MessageRow({
               </div>
 
               {whyOpen ? (
-                <div className="mt-2.5 space-y-1.5 rounded-2xl bg-canvas px-3.5 py-2.5 text-[12.5px] leading-relaxed text-muted panel-enter">
+                <div
+                  ref={whyRef}
+                  className="mt-2.5 space-y-1.5 rounded-2xl bg-canvas px-3.5 py-2.5 text-[12.5px] leading-relaxed text-muted panel-enter"
+                >
                   <p>
                     <span className="font-medium text-main">Настроение: </span>
                     {prov.moodEffectSummary}
@@ -241,6 +257,7 @@ export function ChatPane({
   sending,
   errorState,
   attachedNews,
+  focusTrigger,
   onClearAttachedNews,
   onSend,
   onRetry,
@@ -249,15 +266,21 @@ export function ChatPane({
   identity: CharacterIdentity;
   messages: ChatMessage[];
   sending: boolean;
-  errorState: { message: string; persistedUserMessageId: string | null } | null;
+  errorState: {
+    message: string;
+    persistedUserMessageId: string | null;
+    failedPayload?: { content: string; newsId?: string };
+  } | null;
   attachedNews: NewsItem | null;
+  focusTrigger: number;
   onClearAttachedNews: () => void;
   onSend: (text: string) => void;
-  onRetry: (userMessageId: string) => void;
+  onRetry: () => void;
   onFeedback: (messageId: string, signal: FeedbackSignal) => void;
 }) {
   const [draft, setDraft] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const lastMessageId = messages[messages.length - 1]?.id;
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
@@ -267,13 +290,30 @@ export function ChatPane({
       bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [lastMessageId, sending, errorState]);
+  }, [lastMessageId, messages.length, sending, errorState]);
+
+  useEffect(() => {
+    if (focusTrigger > 0) {
+      textareaRef.current?.focus();
+    }
+  }, [focusTrigger]);
+
+  // Smooth auto-resize textarea up to 144px
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+  }, [draft]);
 
   const handleSubmit = () => {
     const trimmed = draft.trim();
     if (!trimmed || sending) return;
     setDraft('');
     onSend(trimmed);
+    window.requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
   };
 
   return (
@@ -322,11 +362,11 @@ export function ChatPane({
                   <p className="mt-0.5 text-[13px] text-muted">
                     Ваше сообщение сохранено — попробуйте ещё раз.
                   </p>
-                  {errorState.persistedUserMessageId ? (
+                  {errorState.persistedUserMessageId || errorState.failedPayload ? (
                     <button
                       type="button"
                       disabled={sending}
-                      onClick={() => onRetry(errorState.persistedUserMessageId!)}
+                      onClick={onRetry}
                       className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-danger px-4 py-2 text-[13px] font-medium text-white transition-transform active:scale-[0.98]"
                     >
                       <ArrowCounterClockwise size={14} weight="bold" />
@@ -342,7 +382,7 @@ export function ChatPane({
         </div>
       </div>
 
-      {/* Minimal Composer */}
+      {/* Minimal Composer (never locks typing while reply is generating) */}
       <div className="border-t border-line bg-canvas/95 px-3 pt-2.5 pb-3 backdrop-blur-md sm:px-6 sm:pb-4">
         <div className="mx-auto max-w-[720px]">
           {attachedNews ? (
@@ -364,9 +404,9 @@ export function ChatPane({
 
           <div className="flex items-end gap-2 rounded-3xl border border-line-strong bg-surface p-1.5 pl-4 shadow-[var(--shadow-card)] focus-within:border-accent/50">
             <textarea
+              ref={textareaRef}
               rows={1}
               value={draft}
-              disabled={sending}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {

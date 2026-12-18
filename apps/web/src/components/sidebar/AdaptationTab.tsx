@@ -1,10 +1,12 @@
 import type {
   AdaptationParameterKey,
+  AdaptationParameters,
   AdaptationState,
   TopicKey,
+  TopicWeights,
   UpdateAdaptationRequest,
 } from '@companion/contracts';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { GroupedList, SectionHeader } from '../ui/primitives';
 
 const TOPIC_LABELS: Record<TopicKey, string> = {
@@ -31,16 +33,42 @@ const PARAM_NAMES_RU: Record<string, string> = {
 
 export function AdaptationTab({
   adaptation,
-  updating,
+  resetting,
   onUpdate,
   onReset,
 }: {
   adaptation: AdaptationState;
-  updating: boolean;
+  resetting: boolean;
   onUpdate: (patch: UpdateAdaptationRequest) => void;
   onReset: () => void;
 }) {
   const [confirmReset, setConfirmReset] = useState(false);
+  const [localParams, setLocalParams] = useState<AdaptationParameters>(adaptation.parameters);
+  const [localTopics, setLocalTopics] = useState<TopicWeights>(adaptation.topicWeights);
+
+  useEffect(() => {
+    setLocalParams(adaptation.parameters);
+  }, [adaptation.parameters]);
+
+  useEffect(() => {
+    setLocalTopics(adaptation.topicWeights);
+  }, [adaptation.topicWeights]);
+
+  const commitParameter = (key: AdaptationParameterKey, labelRu: string, value: number) => {
+    if (Math.abs(value - adaptation.parameters[key]) < 0.005) return;
+    onUpdate({
+      parameters: { [key]: value },
+      reason: `${labelRu} изменена на ${Math.round(value * 100)}%`,
+    });
+  };
+
+  const commitTopic = (key: TopicKey, value: number) => {
+    if (Math.abs(value - adaptation.topicWeights[key]) < 0.005) return;
+    onUpdate({
+      topicWeights: { [key]: value },
+      reason: `Интерес к теме «${TOPIC_LABELS[key]}» — ${Math.round(value * 100)}%`,
+    });
+  };
 
   return (
     <div className="space-y-5 stagger-children">
@@ -51,7 +79,7 @@ export function AdaptationTab({
             !confirmReset ? (
               <button
                 type="button"
-                disabled={updating}
+                disabled={resetting}
                 onClick={() => setConfirmReset(true)}
                 className="text-[12.5px] font-medium text-muted hover:text-danger"
               >
@@ -61,7 +89,7 @@ export function AdaptationTab({
               <span className="flex items-center gap-2 text-[12.5px]">
                 <button
                   type="button"
-                  disabled={updating}
+                  disabled={resetting}
                   onClick={() => {
                     setConfirmReset(false);
                     onReset();
@@ -83,7 +111,8 @@ export function AdaptationTab({
         />
         <GroupedList>
           {adaptation.bounds.map((bound) => {
-            const value = adaptation.parameters[bound.key as AdaptationParameterKey];
+            const key = bound.key as AdaptationParameterKey;
+            const value = localParams[key];
             return (
               <div key={bound.key} className="p-4">
                 <div className="flex items-baseline justify-between gap-2">
@@ -103,14 +132,17 @@ export function AdaptationTab({
                   max={bound.max}
                   step={0.05}
                   value={value}
-                  disabled={updating}
                   onChange={(e) => {
                     const next = Number(e.target.value);
-                    onUpdate({
-                      parameters: { [bound.key]: next },
-                      reason: `${bound.labelRu} изменена на ${Math.round(next * 100)}%`,
-                    });
+                    setLocalParams((prev) => ({ ...prev, [key]: next }));
                   }}
+                  onPointerUp={(e) =>
+                    commitParameter(key, bound.labelRu, Number((e.target as HTMLInputElement).value))
+                  }
+                  onKeyUp={(e) =>
+                    commitParameter(key, bound.labelRu, Number((e.target as HTMLInputElement).value))
+                  }
+                  onBlur={(e) => commitParameter(key, bound.labelRu, Number(e.target.value))}
                 />
                 <div className="mt-1.5 flex justify-between text-[12px] text-subtle">
                   <span>{bound.lowLabelRu}</span>
@@ -126,7 +158,7 @@ export function AdaptationTab({
         <SectionHeader title="Интересные темы" />
         <GroupedList>
           {(Object.keys(TOPIC_LABELS) as TopicKey[]).map((key) => {
-            const weight = adaptation.topicWeights[key];
+            const weight = localTopics[key];
             return (
               <div key={key} className="p-3.5">
                 <div className="flex items-center justify-between text-[13.5px]">
@@ -141,14 +173,15 @@ export function AdaptationTab({
                   max={1}
                   step={0.05}
                   value={weight}
-                  disabled={updating}
                   onChange={(e) => {
                     const next = Number(e.target.value);
-                    onUpdate({
-                      topicWeights: { [key]: next },
-                      reason: `Интерес к теме «${TOPIC_LABELS[key]}» — ${Math.round(next * 100)}%`,
-                    });
+                    setLocalTopics((prev) => ({ ...prev, [key]: next }));
                   }}
+                  onPointerUp={(e) =>
+                    commitTopic(key, Number((e.target as HTMLInputElement).value))
+                  }
+                  onKeyUp={(e) => commitTopic(key, Number((e.target as HTMLInputElement).value))}
+                  onBlur={(e) => commitTopic(key, Number(e.target.value))}
                 />
               </div>
             );

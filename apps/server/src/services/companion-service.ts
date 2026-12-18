@@ -16,7 +16,11 @@ import {
   detectConversationAdaptationSignals,
 } from '../domain/adaptation-engine.js';
 import { CHARACTER_IDENTITY } from '../domain/character-seed.js';
-import { extractMemoriesFromMessage, planMemoryMerge } from '../domain/memory-extractor.js';
+import {
+  extractMemoriesDeterministically,
+  extractMemoriesFromMessage,
+  planMemoryMerge,
+} from '../domain/memory-extractor.js';
 import { analyzeUserMessageMoodImpact, applyMoodShift } from '../domain/mood-engine.js';
 import {
   buildReplyProvenance,
@@ -127,20 +131,21 @@ export class CompanionService {
       );
     }
 
-    // 2. Structured memory extraction & merge
+    // 2. Fast deterministic memory extraction (0ms) so newly shared facts immediately ground the reply,
+    //    while deeper LLM memory extraction runs concurrently with reply generation below (zero added latency).
     const existingMemories = this.store.listMemories();
-    const drafts = await extractMemoriesFromMessage(userMessage.content, this.llmClient);
-    const mergePlan = planMemoryMerge(
+    const fastDrafts = extractMemoriesDeterministically(userMessage.content);
+    const fastMerge = planMemoryMerge(
       existingMemories,
-      drafts,
+      fastDrafts,
       userMessage.id,
       'user_chat',
       nowIso,
     );
-    for (const item of mergePlan.toInsert) {
+    for (const item of fastMerge.toInsert) {
       this.store.insertMemory(item);
     }
-    for (const upd of mergePlan.supersededUpdates) {
+    for (const upd of fastMerge.supersededUpdates) {
       this.store.markMemorySuperseded(upd.oldId, upd.supersededById, upd.explanation, nowIso);
     }
 
@@ -199,16 +204,45 @@ export class CompanionService {
       dayNumber,
     });
 
-    // 6. Generate reply (live LLM if configured, else built-in local companion engine)
+    // 6. Generate reply (live LLM if configured, else built-in local companion engine).
+    //    When external LLM is enabled, run deeper LLM memory extraction in parallel with reply generation.
     let replyText: string;
+    let totalNewMemories = fastMerge.toInsert.length;
     const engineInfo = this.llmClient.getEngineInfo();
 
     if (this.llmClient.isExternalEnabled()) {
       const history = formatRecentHistoryForLlm(this.store.listMessages(), 14);
-      replyText = await this.llmClient.completeChat([
-        { role: 'system', content: turnContext.systemPrompt },
-        ...history,
+      const llmMemoryPromise =
+        userMessage.content.length >= 16
+          ? extractMemoriesFromMessage(userMessage.content, this.llmClient).catch(() => [])
+          : Promise.resolve([]);
+
+      const [generatedReply, llmDrafts] = await Promise.all([
+        this.llmClient.completeChat([
+          { role: 'system', content: turnContext.systemPrompt },
+          ...history,
+        ]),
+        llmMemoryPromise,
       ]);
+
+      replyText = generatedReply;
+
+      if (llmDrafts.length > 0) {
+        const extraMerge = planMemoryMerge(
+          this.store.listMemories(),
+          llmDrafts,
+          userMessage.id,
+          'user_chat',
+          nowIso,
+        );
+        for (const item of extraMerge.toInsert) {
+          this.store.insertMemory(item);
+        }
+        for (const upd of extraMerge.supersededUpdates) {
+          this.store.markMemorySuperseded(upd.oldId, upd.supersededById, upd.explanation, nowIso);
+        }
+        totalNewMemories += extraMerge.toInsert.length;
+      }
     } else {
       replyText = generateLocalCompanionReply({
         userText: userMessage.content,
@@ -216,7 +250,7 @@ export class CompanionService {
         mood: updatedMood,
         context: turnContext,
         adaptation: adapted.nextState,
-        newlyExtractedFacts: mergePlan.toInsert,
+        newlyExtractedFacts: fastMerge.toInsert,
         allMemories,
       });
     }
@@ -231,7 +265,7 @@ export class CompanionService {
       mood: updatedMood,
       context: turnContext,
       adaptation: adapted.nextState,
-      newMemoriesCount: mergePlan.toInsert.length,
+      newMemoriesCount: totalNewMemories,
     });
 
     const assistantMessage: ChatMessage = {

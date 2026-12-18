@@ -1,4 +1,5 @@
 import type {
+  ChatMessage,
   CompanionStateSnapshot,
   FeedbackSignal,
   NewsItem,
@@ -8,6 +9,7 @@ import {
   Brain,
   CalendarPlus,
   ChatCircleDots,
+  CircleNotch,
   Moon,
   Newspaper,
   Pulse,
@@ -46,9 +48,11 @@ export function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('life');
   const [mobileTab, setMobileTab] = useState<MobileTab>('chat');
   const [attachedNews, setAttachedNews] = useState<NewsItem | null>(null);
+  const [focusTrigger, setFocusTrigger] = useState(0);
   const [errorState, setErrorState] = useState<{
     message: string;
     persistedUserMessageId: string | null;
+    failedPayload?: { content: string; newsId?: string };
   } | null>(null);
   const [toast, setToast] = useState<{ id: number; tone: 'success' | 'error'; text: string } | null>(
     null,
@@ -81,27 +85,53 @@ export function App() {
   );
 
   const sendMutation = useMutation({
-    mutationFn: (payload: { content: string; newsId?: string }) => api.sendMessage(payload),
-    onSuccess: (res) => {
+    mutationFn: (payload: { content: string; newsId?: string; newsItem?: NewsItem | null }) =>
+      api.sendMessage({ content: payload.content, newsId: payload.newsId }),
+    onMutate: async (payload) => {
       setErrorState(null);
       setAttachedNews(null);
+      const previous = queryClient.getQueryData<CompanionStateSnapshot>(['companion-state']);
+      if (previous) {
+        const optimisticMessage: ChatMessage = {
+          id: `optimistic-${Date.now()}`,
+          role: 'user',
+          content: payload.content,
+          createdAt: new Date().toISOString(),
+          attachedNews: payload.newsItem ? [payload.newsItem] : [],
+          epistemicTag: payload.newsItem ? 'verified_news' : 'conversation',
+          provenance: null,
+          feedbackGiven: [],
+        };
+        queryClient.setQueryData<CompanionStateSnapshot>(['companion-state'], {
+          ...previous,
+          messages: [...previous.messages, optimisticMessage],
+        });
+      }
+      return { previous, payload };
+    },
+    onSuccess: (res) => {
+      setErrorState(null);
       applySnapshot(res.snapshot);
       const newMem = res.assistantMessage.provenance?.newMemoriesCount ?? 0;
       if (newMem > 0) {
         showToast('success', 'Илья запомнил новое о вас');
       }
     },
-    onError: (err) => {
+    onError: (err, payload) => {
       if (err instanceof ApiRequestError) {
         if (err.snapshot) applySnapshot(err.snapshot);
         setErrorState({
           message: err.message,
           persistedUserMessageId: err.persistedUserMessageId,
+          failedPayload: err.persistedUserMessageId
+            ? undefined
+            : { content: payload.content, newsId: payload.newsId },
         });
       } else {
         setErrorState({
-          message: 'Нет связи с сервером. Попробуйте повторить.',
+          message: 'Нет связи с сервером. Попробуйте ещё раз.',
           persistedUserMessageId: null,
+          failedPayload: { content: payload.content, newsId: payload.newsId },
         });
       }
     },
@@ -109,16 +139,24 @@ export function App() {
 
   const retryMutation = useMutation({
     mutationFn: (userMessageId: string) => api.retryMessage({ userMessageId }),
+    onMutate: () => {
+      setErrorState(null);
+    },
     onSuccess: (res) => {
       setErrorState(null);
       applySnapshot(res.snapshot);
     },
-    onError: (err) => {
+    onError: (err, userMessageId) => {
       if (err instanceof ApiRequestError) {
         if (err.snapshot) applySnapshot(err.snapshot);
         setErrorState({
           message: err.message,
-          persistedUserMessageId: err.persistedUserMessageId,
+          persistedUserMessageId: err.persistedUserMessageId ?? userMessageId,
+        });
+      } else {
+        setErrorState({
+          message: 'Нет связи с сервером. Попробуйте ещё раз.',
+          persistedUserMessageId: userMessageId,
         });
       }
     },
@@ -151,6 +189,19 @@ export function App() {
   const feedbackMutation = useMutation({
     mutationFn: ({ messageId, signal }: { messageId: string; signal: FeedbackSignal }) =>
       api.submitFeedback(messageId, signal),
+    onMutate: ({ messageId, signal }) => {
+      queryClient.setQueryData<CompanionStateSnapshot>(['companion-state'], (prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          messages: prev.messages.map((m) =>
+            m.id === messageId && !m.feedbackGiven.includes(signal)
+              ? { ...m, feedbackGiven: [...m.feedbackGiven, signal] }
+              : m,
+          ),
+        };
+      });
+    },
     onSuccess: (res) => {
       applySnapshot(res.snapshot);
       showToast('success', 'Илья учёл пожелание');
@@ -182,6 +233,29 @@ export function App() {
   const handleDiscussNews = (item: NewsItem) => {
     setAttachedNews(item);
     setMobileTab('chat');
+    setFocusTrigger((n) => n + 1);
+  };
+
+  const handleRetry = () => {
+    if (!errorState) return;
+    if (errorState.persistedUserMessageId) {
+      retryMutation.mutate(errorState.persistedUserMessageId);
+      return;
+    }
+    if (errorState.failedPayload) {
+      // Remove stale optimistic duplicate before resending
+      queryClient.setQueryData<CompanionStateSnapshot>(['companion-state'], (prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          messages: prev.messages.filter((m) => !m.id.startsWith('optimistic-')),
+        };
+      });
+      sendMutation.mutate({
+        content: errorState.failedPayload.content,
+        newsId: errorState.failedPayload.newsId,
+      });
+    }
   };
 
   if (stateQuery.isLoading || !snapshot) {
@@ -239,7 +313,7 @@ export function App() {
         return (
           <AdaptationTab
             adaptation={snapshot.adaptation}
-            updating={updateAdaptationMutation.isPending || resetAdaptationMutation.isPending}
+            resetting={resetAdaptationMutation.isPending}
             onUpdate={(patch) => updateAdaptationMutation.mutate(patch)}
             onReset={() => resetAdaptationMutation.mutate()}
           />
@@ -288,7 +362,11 @@ export function App() {
               className="inline-flex items-center gap-1.5 rounded-full bg-raised px-3.5 py-1.5 text-[13px] font-medium text-main transition-colors hover:bg-pressed active:scale-95"
               title="Посмотреть, что изменилось на следующий день"
             >
-              <CalendarPlus size={15} />
+              {advanceDayMutation.isPending ? (
+                <CircleNotch size={15} className="animate-spin" />
+              ) : (
+                <CalendarPlus size={15} />
+              )}
               <span>Новый день</span>
             </button>
 
@@ -317,14 +395,16 @@ export function App() {
             sending={sendMutation.isPending || retryMutation.isPending}
             errorState={errorState}
             attachedNews={attachedNews}
+            focusTrigger={focusTrigger}
             onClearAttachedNews={() => setAttachedNews(null)}
             onSend={(content) =>
               sendMutation.mutate({
                 content,
                 newsId: attachedNews?.id,
+                newsItem: attachedNews,
               })
             }
-            onRetry={(userMessageId) => retryMutation.mutate(userMessageId)}
+            onRetry={handleRetry}
             onFeedback={(messageId, signal) => feedbackMutation.mutate({ messageId, signal })}
           />
         </div>
