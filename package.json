@@ -1,0 +1,26 @@
+{
+  "name": "living-companion",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.20.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @companion/server --filter @companion/web dev",
+    "dev:server": "pnpm --filter @companion/server dev",
+    "dev:web": "pnpm --filter @companion/web dev",
+    "build": "pnpm --filter @companion/contracts build && pnpm --filter @companion/server build && pnpm --filter @companion/web build",
+    "start": "pnpm --filter @companion/server start",
+    "typecheck": "pnpm --filter @companion/contracts typecheck && pnpm --filter @companion/server typecheck && pnpm --filter @companion/web typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.15"
+  }
+}
